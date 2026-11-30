@@ -1,0 +1,175 @@
+name: Build Android APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Fahfile APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Setup Android SDK Environment & Licenses
+        run: |
+          echo "Menyiapkan environment Android SDK..."
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "$ANDROID_SDK_DIR" ]; then
+            echo "::error::Direktori Android SDK tidak ditemukan di $ANDROID_SDK_DIR"
+            exit 1
+          fi
+
+          export ANDROID_HOME="$ANDROID_SDK_DIR"
+          export ANDROID_SDK_ROOT="$ANDROID_SDK_DIR"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+
+          # Menyetujui lisensi Android SDK melalui sdkmanager agar Gradle dapat mengunduh SDK 36.1 otomatis.
+          mkdir -p "$ANDROID_HOME/licenses"
+          SDKMANAGER=""
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            (yes || true) | "$SDKMANAGER" --licenses >/dev/null
+            echo "Lisensi Android SDK berhasil disetujui."
+          else
+            echo "::warning::sdkmanager tidak ditemukan; mengandalkan lisensi yang sudah tersedia di runner."
+          fi
+
+      - name: Prepare .env and Debug Keystore
+        run: |
+          echo "Memeriksa file konfigurasi wajib..."
+
+          if [ ! -f ".env" ]; then
+            if [ -f ".env.example" ]; then
+              cp .env.example .env
+              echo "File .env dibuat dari .env.example"
+            else
+              touch .env
+              echo "File .env kosong dibuat"
+            fi
+          fi
+
+          if [ ! -f "debug.keystore" ]; then
+            if [ -s "debug.keystore.base64" ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "debug.keystore berhasil dibuat dari debug.keystore.base64"
+            else
+              echo "Membuat debug.keystore dengan keytool..."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "debug.keystore berhasil dibuat"
+            fi
+          fi
+
+      - name: Prepare Gradle Runner
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Menggunakan Gradle Wrapper (./gradlew) dengan izin eksekusi."
+          elif command -v gradle >/dev/null 2>&1; then
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+            echo "File ./gradlew tidak tersedia di repositori; menggunakan Gradle CLI ($(gradle --version | grep '^Gradle '))."
+          else
+            echo "::error::Baik ./gradlew maupun gradle CLI tidak ditemukan."
+            exit 1
+          fi
+
+      - name: Build Debug APK with Gradle
+        run: |
+          echo "Memulai proses kompilasi :app:assembleDebug menggunakan $GRADLE_CMD..."
+          "$GRADLE_CMD" :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --stacktrace \
+            -Pandroid.builder.sdkDownload=true
+
+      - name: Collect APK Files
+        run: |
+          echo "Mengumpulkan file APK hasil build..."
+          mkdir -p build-apks
+
+          while IFS= read -r -d '' apk_file; do
+            base_name="$(basename "$apk_file")"
+            target_path="build-apks/$base_name"
+            if [ -e "$target_path" ]; then
+              variant_dir="$(basename "$(dirname "$apk_file")")"
+              target_path="build-apks/${variant_dir}-${base_name}"
+            fi
+            cp -v "$apk_file" "$target_path"
+          done < <(find app/build/outputs/apk -name "*.apk" -type f -print0)
+
+          APK_COUNT=$(find build-apks -maxdepth 1 -type f -name "*.apk" | wc -l)
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::Tidak ada file APK yang ditemukan di app/build/outputs/apk setelah assembleDebug!"
+            exit 1
+          fi
+
+          echo "Ditemukan $APK_COUNT file APK:"
+          ls -lh build-apks/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahfile-debug-apk
+          path: build-apks/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Print Build Diagnostics on Failure
+        if: failure()
+        run: |
+          echo "=============================================="
+          echo "BUILD GAGAL - DETAIL DIAGNOSTIK"
+          echo "=============================================="
+          echo "Versi Java:"
+          java -version || true
+          echo "----------------------------------------------"
+          echo "Versi Gradle:"
+          if [ -x "./gradlew" ]; then
+            ./gradlew --version || true
+          elif command -v gradle >/dev/null 2>&1; then
+            gradle --version || true
+          fi
+          echo "----------------------------------------------"
+          echo "Android SDK Terpasang:"
+          ls -la "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms" 2>/dev/null || true
+          ls -la "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" 2>/dev/null || true
+          echo "----------------------------------------------"
+          echo "Daftar File Direktori Root:"
+          ls -la
+          echo "----------------------------------------------"
+          echo "Daftar File app/:"
+          ls -la app/ || true
+          echo "=============================================="
