@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FloatScan</string>
+    <string name="notif_channel_name">FloatScan Overlay</string>
+    <string name="notif_channel_desc">Menjalankan panel bulat mengambang untuk scan layar cepat</string>
+    <string name="notif_title">FloatScan Aktif</string>
+    <string name="notif_text">Ketuk panel bulat untuk memilih area scan layar</string>
+</resources>

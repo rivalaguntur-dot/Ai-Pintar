@@ -1,0 +1,6 @@
+{
+  "name": "FloatScan",
+  "description": "Floating circular screen scanner with draggable crop selection, on-device OCR text extraction, and instant Google Search & Translate overlay panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
